@@ -1,0 +1,193 @@
+import { Router } from 'express';
+import rateLimit from 'express-rate-limit';
+import { pool } from '../../database/pool.js';
+import { hashPassword, verifyPassword } from '../../shared/passwords.js';
+import { createDeviceToken, hashDeviceToken } from '../../shared/device-tokens.js';
+import { requireAuthentication } from '../../middleware/auth.js';
+
+export const authRouter = Router();
+
+const loginLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 10,
+  standardHeaders: 'draft-8',
+  legacyHeaders: false
+});
+
+function regenerateSession(request) {
+  return new Promise((resolve, reject) => {
+    request.session.regenerate((error) => error ? reject(error) : resolve());
+  });
+}
+
+function setDeviceCookie(response, token, secure) {
+  response.cookie('wa_device', token, {
+    httpOnly: true,
+    secure,
+    sameSite: 'strict',
+    path: '/',
+    maxAge: 365 * 24 * 60 * 60 * 1000
+  });
+}
+
+authRouter.post('/bootstrap', loginLimiter, async (request, response, next) => {
+  const { username, password, displayName } = request.body ?? {};
+  if (![username, password, displayName].every((value) => typeof value === 'string' && value.trim())) {
+    return response.status(400).json({ error: 'INVALID_INPUT' });
+  }
+  if (username.length > 80 || displayName.length > 160 || password.length < 12 || password.length > 256) {
+    return response.status(400).json({ error: 'INVALID_INPUT' });
+  }
+
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query('LOCK TABLE app_users IN EXCLUSIVE MODE');
+    const count = await client.query('SELECT COUNT(*)::int AS count FROM app_users');
+    if (count.rows[0].count !== 0) {
+      await client.query('ROLLBACK');
+      return response.status(409).json({ error: 'INITIAL_SETUP_COMPLETED' });
+    }
+
+    const passwordHash = await hashPassword(password);
+    const created = await client.query(
+      `INSERT INTO app_users (username, password_hash, display_name, role)
+       VALUES ($1, $2, $3, 'admin')
+       RETURNING user_id, username, display_name, role`,
+      [username.trim(), passwordHash, displayName.trim()]
+    );
+    await client.query('COMMIT');
+
+    await regenerateSession(request);
+    request.session.userId = created.rows[0].user_id;
+    request.session.devicePending = true;
+    response.status(201).json({ user: created.rows[0], deviceEnrollmentRequired: true });
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => {});
+    next(error);
+  } finally {
+    client.release();
+  }
+});
+
+authRouter.post('/login', loginLimiter, async (request, response, next) => {
+  try {
+    const { username, password } = request.body ?? {};
+    if (typeof username !== 'string' || typeof password !== 'string') {
+      return response.status(400).json({ error: 'INVALID_CREDENTIALS' });
+    }
+
+    const result = await pool.query(
+      'SELECT user_id, username, display_name, role, password_hash, is_active FROM app_users WHERE username = $1',
+      [username.trim()]
+    );
+    const user = result.rows[0];
+    const valid = user && user.is_active && await verifyPassword(password, user.password_hash);
+    if (!valid) return response.status(401).json({ error: 'INVALID_CREDENTIALS' });
+
+    const token = request.cookies?.wa_device;
+    const activeDevice = await pool.query(
+      'SELECT device_id, device_token_hash FROM user_devices WHERE user_id = $1 AND revoked_at IS NULL',
+      [user.user_id]
+    );
+
+    if (activeDevice.rowCount > 0) {
+      if (!token || hashDeviceToken(token) !== activeDevice.rows[0].device_token_hash) {
+        return response.status(403).json({ error: 'DEVICE_NOT_APPROVED' });
+      }
+      await pool.query('UPDATE user_devices SET last_seen_at = NOW() WHERE device_id = $1', [activeDevice.rows[0].device_id]);
+    } else if (token) {
+      return response.status(403).json({ error: 'DEVICE_APPROVAL_REQUIRED' });
+    }
+
+    await regenerateSession(request);
+    request.session.userId = user.user_id;
+    request.session.devicePending = activeDevice.rowCount === 0;
+    response.json({
+      user: { userId: user.user_id, username: user.username, displayName: user.display_name, role: user.role },
+      deviceEnrollmentRequired: activeDevice.rowCount === 0
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+authRouter.post('/enroll-device', requireAuthentication, async (request, response, next) => {
+  if (!request.session.devicePending) {
+    return response.status(409).json({ error: 'DEVICE_ALREADY_APPROVED' });
+  }
+
+  const deviceLabel = typeof request.body?.deviceLabel === 'string'
+    ? request.body.deviceLabel.trim().slice(0, 120) || 'جهاز معتمد'
+    : 'جهاز معتمد';
+  const token = createDeviceToken();
+  const client = await pool.connect();
+
+  try {
+    await client.query('BEGIN');
+    const existing = await client.query(
+      'SELECT device_id FROM user_devices WHERE user_id = $1 AND revoked_at IS NULL FOR UPDATE',
+      [request.session.userId]
+    );
+    if (existing.rowCount > 0) {
+      await client.query('ROLLBACK');
+      return response.status(409).json({ error: 'DEVICE_ALREADY_APPROVED' });
+    }
+    await client.query(
+      'INSERT INTO user_devices (user_id, device_token_hash, device_label) VALUES ($1, $2, $3)',
+      [request.session.userId, hashDeviceToken(token), deviceLabel]
+    );
+    await client.query('COMMIT');
+    request.session.devicePending = false;
+    setDeviceCookie(response, token, request.secure);
+    response.status(201).json({ approved: true });
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => {});
+    next(error);
+  } finally {
+    client.release();
+  }
+});
+
+authRouter.post('/change-device', requireAuthentication, async (request, response, next) => {
+  const { password } = request.body ?? {};
+  if (typeof password !== 'string') return response.status(400).json({ error: 'INVALID_CREDENTIALS' });
+
+  try {
+    const userResult = await pool.query(
+      'SELECT password_hash FROM app_users WHERE user_id = $1 AND is_active = TRUE',
+      [request.session.userId]
+    );
+    if (!userResult.rows[0] || !(await verifyPassword(password, userResult.rows[0].password_hash))) {
+      return response.status(401).json({ error: 'INVALID_CREDENTIALS' });
+    }
+
+    const token = createDeviceToken();
+    const result = await pool.query(
+      `UPDATE user_devices
+       SET device_token_hash = $1, device_label = $2, approved_at = NOW(), last_seen_at = NOW()
+       WHERE user_id = $3 AND revoked_at IS NULL
+       RETURNING device_id`,
+      [hashDeviceToken(token), String(request.body.deviceLabel ?? 'جهاز معتمد').slice(0, 120), request.session.userId]
+    );
+    if (result.rowCount !== 1) return response.status(409).json({ error: 'NO_ACTIVE_DEVICE' });
+
+    await pool.query('DELETE FROM session WHERE sess->>\'userId\' = $1 AND sid <> $2', [
+      String(request.session.userId),
+      request.sessionID
+    ]);
+    setDeviceCookie(response, token, request.secure);
+    response.json({ changed: true });
+  } catch (error) {
+    next(error);
+  }
+});
+
+authRouter.post('/logout', (request, response, next) => {
+  request.session.destroy((error) => {
+    if (error) return next(error);
+    response.clearCookie('connect.sid', { path: '/' });
+    response.clearCookie('wa_device', { path: '/' });
+    response.json({ loggedOut: true });
+  });
+});
