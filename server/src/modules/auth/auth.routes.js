@@ -91,21 +91,23 @@ authRouter.post('/login', loginLimiter, async (request, response, next) => {
       [user.user_id]
     );
 
-    if (activeDevice.rowCount > 0) {
-      if (!token || hashDeviceToken(token) !== activeDevice.rows[0].device_token_hash) {
-        return response.status(403).json({ error: 'DEVICE_NOT_APPROVED' });
-      }
+    const deviceMatches = activeDevice.rowCount > 0
+      && token
+      && hashDeviceToken(token) === activeDevice.rows[0].device_token_hash;
+
+    if (deviceMatches) {
       await pool.query('UPDATE user_devices SET last_seen_at = NOW() WHERE device_id = $1', [activeDevice.rows[0].device_id]);
-    } else if (token) {
-      return response.status(403).json({ error: 'DEVICE_APPROVAL_REQUIRED' });
     }
 
     await regenerateSession(request);
     request.session.userId = user.user_id;
     request.session.devicePending = activeDevice.rowCount === 0;
+    request.session.deviceReplacementPending = activeDevice.rowCount > 0 && !deviceMatches;
+
     response.json({
       user: { userId: user.user_id, username: user.username, displayName: user.display_name, role: user.role },
-      deviceEnrollmentRequired: activeDevice.rowCount === 0
+      deviceEnrollmentRequired: activeDevice.rowCount === 0,
+      deviceChangeRequired: activeDevice.rowCount > 0 && !deviceMatches
     });
   } catch (error) {
     next(error);
@@ -149,7 +151,14 @@ authRouter.post('/enroll-device', requireAuthentication, async (request, respons
   }
 });
 
-authRouter.post('/change-device', requireAuthentication, async (request, response, next) => {
+authRouter.post('/change-device', async (request, response, next) => {
+  if (!request.session?.userId) {
+    return response.status(401).json({ error: 'AUTHENTICATION_REQUIRED' });
+  }
+  if (request.session.devicePending) {
+    return response.status(403).json({ error: 'DEVICE_ENROLLMENT_REQUIRED' });
+  }
+
   const { password } = request.body ?? {};
   if (typeof password !== 'string') return response.status(400).json({ error: 'INVALID_CREDENTIALS' });
 
@@ -163,12 +172,15 @@ authRouter.post('/change-device', requireAuthentication, async (request, respons
     }
 
     const token = createDeviceToken();
+    const deviceLabel = typeof request.body.deviceLabel === 'string'
+      ? request.body.deviceLabel.trim().slice(0, 120) || 'جهاز معتمد'
+      : 'جهاز معتمد';
     const result = await pool.query(
       `UPDATE user_devices
        SET device_token_hash = $1, device_label = $2, approved_at = NOW(), last_seen_at = NOW()
        WHERE user_id = $3 AND revoked_at IS NULL
        RETURNING device_id`,
-      [hashDeviceToken(token), String(request.body.deviceLabel ?? 'جهاز معتمد').slice(0, 120), request.session.userId]
+      [hashDeviceToken(token), deviceLabel, request.session.userId]
     );
     if (result.rowCount !== 1) return response.status(409).json({ error: 'NO_ACTIVE_DEVICE' });
 
@@ -176,6 +188,7 @@ authRouter.post('/change-device', requireAuthentication, async (request, respons
       String(request.session.userId),
       request.sessionID
     ]);
+    request.session.deviceReplacementPending = false;
     setDeviceCookie(response, token, request.secure);
     response.json({ changed: true });
   } catch (error) {
