@@ -3,7 +3,7 @@ import rateLimit from 'express-rate-limit';
 import { pool } from '../../database/pool.js';
 import { hashPassword, verifyPassword } from '../../shared/passwords.js';
 import { createDeviceToken, hashDeviceToken } from '../../shared/device-tokens.js';
-import { requireAuthentication } from '../../middleware/auth.js';
+import { requireAuthentication, requireUserSession } from '../../middleware/auth.js';
 
 export const authRouter = Router();
 
@@ -114,7 +114,7 @@ authRouter.post('/login', loginLimiter, async (request, response, next) => {
   }
 });
 
-authRouter.post('/enroll-device', requireAuthentication, async (request, response, next) => {
+authRouter.post('/enroll-device', requireUserSession, async (request, response, next) => {
   if (!request.session.devicePending) {
     return response.status(409).json({ error: 'DEVICE_ALREADY_APPROVED' });
   }
