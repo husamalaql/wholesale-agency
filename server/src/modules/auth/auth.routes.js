@@ -109,7 +109,7 @@ authRouter.post('/bootstrap', loginLimiter, async (request, response, next) => {
 authRouter.post('/login', loginLimiter, async (request, response, next) => {
   try {
     const { username, password } = request.body ?? {};
-    if (typeof username !== 'string' || typeof password !== 'string') {
+    if (typeof username !== 'string' || typeof password !== 'string' || password.length > 256) {
       return response.status(400).json({ error: 'INVALID_CREDENTIALS' });
     }
 
@@ -196,13 +196,13 @@ authRouter.post('/enroll-device', requireUserSession, async (request, response, 
   }
 });
 
-authRouter.post('/change-device', requireUserSession, async (request, response, next) => {
+authRouter.post('/change-device', loginLimiter, requireUserSession, async (request, response, next) => {
   if (request.session.devicePending) {
     return response.status(403).json({ error: 'DEVICE_ENROLLMENT_REQUIRED' });
   }
 
   const { password } = request.body ?? {};
-  if (typeof password !== 'string') return response.status(400).json({ error: 'INVALID_CREDENTIALS' });
+  if (typeof password !== 'string' || password.length > 256) return response.status(400).json({ error: 'INVALID_CREDENTIALS' });
 
   try {
     const client = await pool.connect();
