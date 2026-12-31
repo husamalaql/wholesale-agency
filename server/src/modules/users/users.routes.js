@@ -7,11 +7,24 @@ export const usersRouter = Router();
 
 usersRouter.use(requireAuthentication);
 
-function requireAdmin(request, response, next) {
-  if (request.session.role !== 'admin') {
-    return response.status(403).json({ error: 'ADMIN_REQUIRED' });
+async function requireAdmin(request, response, next) {
+  try {
+    const result = await pool.query(
+      'SELECT role, is_active FROM app_users WHERE user_id = $1',
+      [request.session.userId]
+    );
+    const user = result.rows[0];
+    if (!user || !user.is_active) {
+      return response.status(401).json({ error: 'AUTHENTICATION_REQUIRED' });
+    }
+    request.session.role = user.role;
+    if (user.role !== 'admin') {
+      return response.status(403).json({ error: 'ADMIN_REQUIRED' });
+    }
+    next();
+  } catch (error) {
+    next(error);
   }
-  next();
 }
 
 usersRouter.use(requireAdmin);
@@ -123,6 +136,9 @@ usersRouter.patch('/:userId', async (request, response, next) => {
       );
     }
     await client.query('COMMIT');
+    if (String(request.session.userId) === String(userId)) {
+      request.session.role = result.rows[0].role;
+    }
     response.json({ user: result.rows[0] });
   } catch (error) {
     await client.query('ROLLBACK').catch(() => {});
