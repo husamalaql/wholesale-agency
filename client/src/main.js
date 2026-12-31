@@ -201,7 +201,7 @@ function bindEvents() {
             <option value="admin" ${user.role === 'admin' ? 'selected' : ''}>مدير النظام</option>
           </select></label>
           <label class="field"><span>الحالة</span><select name="isActive"><option value="true" ${user.is_active ? 'selected' : ''}>نشط</option><option value="false" ${!user.is_active ? 'selected' : ''}>معطل</option></select></label>
-          ${field('كلمة مرور جديدة (اختياري)', 'password', 'password', 'minlength="12" maxlength="256"')}
+          <label class="field"><span>كلمة مرور جديدة (اختياري)</span><input name="password" type="password" minlength="12" maxlength="256" autocomplete="new-password" /></label>
           <button class="button button-primary" type="submit">حفظ التغييرات</button>
         </form>
       </section>`;
