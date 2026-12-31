@@ -131,7 +131,7 @@ usersRouter.patch('/:userId', async (request, response, next) => {
     );
     if (!nextActive) {
       await client.query(
-        'DELETE FROM session WHERE sess->>\\'userId\\' = $1',
+        `DELETE FROM session WHERE sess->>'userId' = $1`,
         [String(userId)]
       );
       await client.query(
@@ -140,7 +140,7 @@ usersRouter.patch('/:userId', async (request, response, next) => {
       );
     } else if (password) {
       await client.query(
-        'DELETE FROM session WHERE sess->>\\'userId\\' = $1 AND sid <> $2',
+        `DELETE FROM session WHERE sess->>'userId' = $1 AND sid <> $2`,
         [String(userId), request.sessionID]
       );
     }
