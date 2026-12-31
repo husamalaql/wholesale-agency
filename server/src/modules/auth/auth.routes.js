@@ -95,6 +95,7 @@ authRouter.post('/bootstrap', loginLimiter, async (request, response, next) => {
 
     await regenerateSession(request);
     request.session.userId = created.rows[0].user_id;
+    request.session.role = created.rows[0].role;
     request.session.devicePending = true;
     response.status(201).json({ user: created.rows[0], deviceEnrollmentRequired: true });
   } catch (error) {
@@ -135,6 +136,7 @@ authRouter.post('/login', loginLimiter, async (request, response, next) => {
 
     await regenerateSession(request);
     request.session.userId = user.user_id;
+    request.session.role = user.role;
     request.session.devicePending = activeDevice.rowCount === 0;
     request.session.deviceReplacementPending = activeDevice.rowCount > 0 && !deviceMatches;
 
