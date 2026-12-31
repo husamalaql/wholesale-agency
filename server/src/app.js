@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { pool } from './database/pool.js';
 import { env } from './config/env.js';
 import { authRouter } from './modules/auth/auth.routes.js';
+import { usersRouter } from './modules/users/users.routes.js';
 
 const app = express();
 const PgSession = connectPgSimple(session);
@@ -48,6 +49,7 @@ app.get('/api/health', async (request, response) => {
 });
 
 app.use('/api/auth', authRouter);
+app.use('/api/users', usersRouter);
 
 if (env.nodeEnv === 'production') {
   const clientDirectory = resolve(currentDirectory, '../../dist');
