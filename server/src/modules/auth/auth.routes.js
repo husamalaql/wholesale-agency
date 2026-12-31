@@ -3,7 +3,7 @@ import rateLimit from 'express-rate-limit';
 import { pool } from '../../database/pool.js';
 import { hashPassword, verifyPassword } from '../../shared/passwords.js';
 import { createDeviceToken, hashDeviceToken } from '../../shared/device-tokens.js';
-import { requireAuthentication, requireUserSession } from '../../middleware/auth.js';
+import { requireUserSession } from '../../middleware/auth.js';
 
 export const authRouter = Router();
 
