@@ -257,7 +257,6 @@ authRouter.post('/logout', (request, response, next) => {
   request.session.destroy((error) => {
     if (error) return next(error);
     response.clearCookie('connect.sid', { path: '/' });
-    response.clearCookie('wa_device', { path: '/' });
     response.json({ loggedOut: true });
   });
 });
