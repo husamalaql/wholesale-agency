@@ -131,8 +131,17 @@ usersRouter.patch('/:userId', async (request, response, next) => {
     );
     if (!nextActive) {
       await client.query(
-        'DELETE FROM session WHERE sess->>\'userId\' = $1',
+        'DELETE FROM session WHERE sess->>\\'userId\\' = $1',
         [String(userId)]
+      );
+      await client.query(
+        'UPDATE user_devices SET revoked_at = NOW() WHERE user_id = $1 AND revoked_at IS NULL',
+        [userId]
+      );
+    } else if (password) {
+      await client.query(
+        'DELETE FROM session WHERE sess->>\\'userId\\' = $1 AND sid <> $2',
+        [String(userId), request.sessionID]
       );
     }
     await client.query('COMMIT');
